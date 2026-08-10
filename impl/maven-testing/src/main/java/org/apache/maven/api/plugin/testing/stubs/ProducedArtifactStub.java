@@ -20,4 +20,11 @@ package org.apache.maven.api.plugin.testing.stubs;
 
 /** @deprecated Use {@link org.apache.maven.testing.plugin.stubs.ProducedArtifactStub} instead */
 @Deprecated(since = "4.0.0-rc-6", forRemoval = true)
-public class ProducedArtifactStub extends org.apache.maven.testing.plugin.stubs.ProducedArtifactStub {}
+public class ProducedArtifactStub extends org.apache.maven.testing.plugin.stubs.ProducedArtifactStub {
+    public ProducedArtifactStub() {}
+
+    public ProducedArtifactStub(
+            String groupId, String artifactId, String classifier, String version, String extension) {
+        super(groupId, artifactId, classifier, version, extension);
+    }
+}
