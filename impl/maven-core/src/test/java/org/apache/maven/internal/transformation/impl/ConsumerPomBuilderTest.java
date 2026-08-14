@@ -30,7 +30,10 @@ import org.apache.maven.api.Node;
 import org.apache.maven.api.PathScope;
 import org.apache.maven.api.Session;
 import org.apache.maven.api.SessionData;
+import org.apache.maven.api.model.Activation;
+import org.apache.maven.api.model.Dependency;
 import org.apache.maven.api.model.Model;
+import org.apache.maven.api.model.Profile;
 import org.apache.maven.api.model.Scm;
 import org.apache.maven.api.services.DependencyResolver;
 import org.apache.maven.api.services.DependencyResolverResult;
@@ -54,6 +57,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -123,6 +127,17 @@ public class ConsumerPomBuilderTest extends AbstractRepositoryTestCase {
         return project;
     }
 
+    private Model getConsumerModel(Path file, boolean raw) {
+        ModelBuilder.ModelBuilderSession mbs = modelBuilder.newSession();
+        InternalSession.from(session).getData().set(SessionData.key(ModelBuilder.ModelBuilderSession.class), mbs);
+        var result = mbs.build(ModelBuilderRequest.builder()
+                .session(InternalSession.from(session))
+                .source(Sources.buildSource(file))
+                .requestType(ModelBuilderRequest.RequestType.BUILD_CONSUMER)
+                .build());
+        return raw ? result.getRawModel() : result.getEffectiveModel();
+    }
+
     @Test
     void testTrivialConsumer() throws Exception {
         setRootDirectory("trivial");
@@ -133,6 +148,45 @@ public class ConsumerPomBuilderTest extends AbstractRepositoryTestCase {
 
         assertNotNull(model);
         assertNotNull(model.getDependencies());
+    }
+
+    @Test
+    void testPackagingActivatedProfiles() throws Exception {
+        setRootDirectory("packaging-profiles");
+        Path file = Paths.get("src/test/resources/consumer/packaging-profiles/pom.xml");
+
+        MavenProject project = getEffectiveModel(file);
+
+        Model model = DefaultConsumerPomBuilder.transformNonPom(getConsumerModel(file, false), project);
+
+        assertNotNull(model);
+
+        assertEquals(1, model.getProfiles().size());
+        org.apache.maven.api.model.Profile mixedProfile = model.getProfiles().get(0);
+        assertEquals("mixed-profile", mixedProfile.getId());
+        assertNotNull(mixedProfile.getActivation());
+        assertNull(mixedProfile.getActivation().getPackaging());
+        assertNotNull(mixedProfile.getActivation().getProperty());
+        assertEquals("foo", mixedProfile.getActivation().getProperty().getName());
+
+        assertNotNull(model.getDependencies());
+        assertEquals(1, model.getDependencies().size());
+        assertEquals("slf4j-api", model.getDependencies().get(0).getArtifactId());
+    }
+
+    @Test
+    void testParentPomPackagingActivatedProfilesArePreserved() throws Exception {
+        setRootDirectory("packaging-parent-profiles");
+        Path file = Paths.get("src/test/resources/consumer/packaging-parent-profiles/pom.xml");
+
+        MavenProject project = getEffectiveModel(file);
+        Model model = DefaultConsumerPomBuilder.transformPom(getConsumerModel(file, true), project);
+
+        assertEquals(1, model.getProfiles().size());
+        Profile profile = model.getProfiles().get(0);
+        assertEquals("jar-profile", profile.getId());
+        assertEquals("jar", profile.getActivation().getPackaging());
+        assertEquals("slf4j-api", profile.getDependencies().get(0).getArtifactId());
     }
 
     @Test
@@ -275,5 +329,56 @@ public class ConsumerPomBuilderTest extends AbstractRepositoryTestCase {
         boolean hasCustomRepo =
                 consumerRequest.getRepositories().stream().anyMatch(r -> "custom-repo".equals(r.getId()));
         assertTrue(hasCustomRepo, "Consumer POM model builder request should include the project's custom repository");
+    }
+
+    @Test
+    void testInlinePackagingActivatedProfiles() {
+        Dependency dep1 = Dependency.newBuilder()
+                .groupId("g")
+                .artifactId("a1")
+                .version("1")
+                .build();
+        Dependency dep2 = Dependency.newBuilder()
+                .groupId("g")
+                .artifactId("a2")
+                .version("2")
+                .build();
+
+        Profile profileMatching = Profile.newBuilder()
+                .id("matching")
+                .activation(Activation.newBuilder().packaging("jar").build())
+                .dependencies(List.of(dep1))
+                .build();
+
+        Profile profileNotMatching = Profile.newBuilder()
+                .id("not-matching")
+                .activation(Activation.newBuilder().packaging("war").build())
+                .dependencies(List.of(dep2))
+                .build();
+
+        Profile profileMixed = Profile.newBuilder()
+                .id("mixed")
+                .activation(Activation.newBuilder().packaging("jar").jdk("11").build())
+                .dependencies(List.of(dep2))
+                .build();
+
+        Model model = Model.newBuilder()
+                .packaging("jar")
+                .profiles(List.of(profileMatching, profileNotMatching, profileMixed))
+                .build();
+
+        Model transformed = DefaultConsumerPomBuilder.inlinePackagingActivatedProfiles(model, "jar");
+
+        // matching profile should be removed and its deps added to model
+        // not-matching profile should be dropped entirely since its packaging condition can never be met
+        // mixed profile should be kept but packaging activation stripped
+        assertEquals(1, transformed.getProfiles().size());
+
+        assertEquals("mixed", transformed.getProfiles().get(0).getId());
+        assertNull(transformed.getProfiles().get(0).getActivation().getPackaging());
+        assertEquals("11", transformed.getProfiles().get(0).getActivation().getJdk());
+
+        assertEquals(1, transformed.getDependencies().size());
+        assertEquals("a1", transformed.getDependencies().get(0).getArtifactId());
     }
 }
